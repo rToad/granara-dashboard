@@ -67,6 +67,49 @@ const G = {
   cream: "#EFE8D8", gold: "#AF965D", goldDark: "#65562E",
 };
 
+// ── Ano-safra (marketing year) ────────────────────────────────────────────────
+const MY_MON = { JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11 };
+
+// "AUG 27, 2026" → Date (UTC)
+function parseUSDate(s) {
+  const m = /([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})/.exec(s || "");
+  const mon = m ? MY_MON[m[1].toUpperCase()] : null;
+  return mon == null ? null : new Date(Date.UTC(+m[3], mon, +m[2]));
+}
+
+// "08/27/2026" (MM/DD/YYYY) → Date (UTC)
+function parseMDY(s) {
+  const p = String(s || "").split("/");
+  return p.length === 3 ? new Date(Date.UTC(+p[2], +p[0]-1, +p[1])) : null;
+}
+
+// "Sep 2025/Aug 2026" → rótulos do ano-safra + data-fim
+function myFromString(my) {
+  const m = /([A-Za-z]{3})[a-z]*\s+(\d{4})\s*\/\s*([A-Za-z]{3})[a-z]*\s+(\d{4})/.exec(my || "");
+  const endMon = m ? MY_MON[m[3].toUpperCase()] : null;
+  if (endMon == null) return null;
+  const y0 = +m[2], y1 = +m[4];
+  const full  = (a,b) => `${a}/${String(b).slice(-2)}`;
+  const short = (a,b) => `${String(a).slice(-2)}/${String(b).slice(-2)}`;
+  return {
+    label: full(y0,y1),   prev: full(y0-1,y1-1),   next: full(y0+1,y1+1),
+    short: short(y0,y1),  shortPrev: short(y0-1,y1-1), shortNext: short(y0+1,y1+1),
+    end: new Date(Date.UTC(y1, endMon+1, 0)),  // último dia do mês final do MY
+  };
+}
+
+// Ano-safra de milho/soja (1º set – 31 ago) que contém a data informada
+function mySepAug(date) {
+  if (!(date instanceof Date) || isNaN(date)) return null;
+  const y0 = date.getUTCMonth() >= 8 ? date.getUTCFullYear() : date.getUTCFullYear() - 1;
+  return myFromString(`Sep ${y0}/Aug ${y0+1}`);
+}
+
+// Semanas até o fim do ano-safra (fracionário — use assim no ritmo necessário)
+function weeksLeft(from, end) {
+  return (from && end) ? Math.max(0, (end - from) / 6048e5) : null;
+}
+
 // ── Parsers ───────────────────────────────────────────────────────────────────
 function parseAMS(text) {
   const lines = text.split("\n").map(l => l.replace(/\r/g, ""));
@@ -263,11 +306,11 @@ const GoldLine = () => (
   <div style={{height:1,background:`linear-gradient(90deg,${G.goldDark}44,${G.gold},${G.goldDark}44)`,margin:"10px 0"}}/>
 );
 
-function FField({label,value,onChange,sm}) {
+function FField({label,value,onChange,sm,ph}) {
   return (
     <div style={{marginBottom:sm?4:8}}>
       <div style={{fontSize:9,color:G.gold,fontFamily:"'Cinzel',serif",letterSpacing:"0.1em",marginBottom:2}}>{label}</div>
-      <input value={value} onChange={e=>onChange(e.target.value)} placeholder="—"
+      <input value={value} onChange={e=>onChange(e.target.value)} placeholder={ph||"—"}
         style={{width:"100%",background:"rgba(0,0,0,0.25)",border:`1px solid ${G.goldDark}88`,
           borderRadius:3,padding:sm?"4px 7px":"6px 9px",color:"#ffffff",
           fontFamily:"'Courier New',monospace",fontSize:sm?11:13,boxSizing:"border-box",outline:"none"}}
@@ -318,9 +361,14 @@ function CardShell({icon,title,subtitle,children}) {
 
 // ── Export Card ───────────────────────────────────────────────────────────────
 function ExportCard({label,icon,data,onUpdate,reportDate}) {
+  const MY    = mySepAug(parseUSDate(reportDate)) || {};
+  const S     = MY.short     || "";
+  const SP    = MY.shortPrev || "";
+  const semAuto = MY.end ? weeksLeft(parseUSDate(reportDate), MY.end) : null;
   const acum  = parseFloat(data.acumulado2526||0);
   const exp   = parseFloat(data.expectativa||0);
-  const sem   = parseInt(data.semanas)||0;
+  const sem   = parseFloat(String(data.semanas).replace(",","."))
+                || (semAuto ? Math.round(semAuto*10)/10 : 0);
   const pend  = exp-acum;
   const semEsp= sem?(pend/sem):0;
   const dSem  = pctDiff(data.semanaAtual,data.semanaAnterior);
@@ -336,13 +384,14 @@ function ExportCard({label,icon,data,onUpdate,reportDate}) {
           <div style={{fontSize:9,color:G.gold,fontFamily:"'Cinzel',serif",letterSpacing:"0.12em",marginBottom:6}}>DADOS</div>
           <FField label="Semana Atual"       value={data.semanaAtual||""}    onChange={v=>onUpdate("semanaAtual",v)} />
           <FField label="Semana Anterior"    value={data.semanaAnterior||""} onChange={v=>onUpdate("semanaAnterior",v)} />
-          <FField label="Ano Anterior 24/25" value={data.anoAnterior||""}    onChange={v=>onUpdate("anoAnterior",v)} />
-          <FField label="Acumulado 25/26"    value={data.acumulado2526||""}  onChange={v=>onUpdate("acumulado2526",v)} />
-          <FField label="Acumulado 24/25"    value={data.acumulado2425||""}  onChange={v=>onUpdate("acumulado2425",v)} />
+          <FField label={`Ano Anterior ${SP}`} value={data.anoAnterior||""}    onChange={v=>onUpdate("anoAnterior",v)} />
+          <FField label={`Acumulado ${S}`}     value={data.acumulado2526||""}  onChange={v=>onUpdate("acumulado2526",v)} />
+          <FField label={`Acumulado ${SP}`}    value={data.acumulado2425||""}  onChange={v=>onUpdate("acumulado2425",v)} />
           <GoldLine/>
           <div style={{fontSize:9,color:G.gold,fontFamily:"'Cinzel',serif",letterSpacing:"0.12em",marginBottom:6}}>WASDE</div>
           <FField label="Expectativa Total"  value={data.expectativa||""}    onChange={v=>onUpdate("expectativa",v)} />
-          <FField label="Semanas Restantes"  value={data.semanas||""}        onChange={v=>onUpdate("semanas",v)} />
+          <FField label="Semanas Restantes"  value={data.semanas||""}        onChange={v=>onUpdate("semanas",v)}
+            ph={semAuto ? String(Math.round(semAuto*10)/10) : "—"} />
         </div>
         {/* preview */}
         <div style={{flex:1,padding:"12px 14px"}}>
@@ -350,10 +399,10 @@ function ExportCard({label,icon,data,onUpdate,reportDate}) {
           <Row label="Semana Atual"   value={fmtBR(data.semanaAtual)} bold />
           <Row label="Sem. Anterior"  value={fmtBR(data.semanaAnterior)} />
           {dSem!==null&&<div style={{textAlign:"right",fontSize:10,color:col(dSem),fontFamily:"monospace"}}>{arrow(dSem)} {Math.abs(dSem)}%</div>}
-          <Row label="Ano Ant. 24/25" value={fmtBR(data.anoAnterior)} />
+          <Row label={`Ano Ant. ${SP}`} value={fmtBR(data.anoAnterior)} />
           <GoldLine/>
-          <Row label="Acum. 25/26" value={fmtBR(data.acumulado2526)} bold accent />
-          <Row label="Acum. 24/25" value={fmtBR(data.acumulado2425)} />
+          <Row label={`Acum. ${S}`} value={fmtBR(data.acumulado2526)} bold accent />
+          <Row label={`Acum. ${SP}`} value={fmtBR(data.acumulado2425)} />
           {dAcum!==null&&<div style={{textAlign:"right",fontSize:10,color:col(dAcum),fontFamily:"monospace"}}>{arrow(dAcum)} {Math.abs(dAcum)}%</div>}
           <GoldLine/>
           <div style={{fontSize:9,color:G.gold,fontFamily:"'Cinzel',serif",letterSpacing:"0.1em",marginBottom:4}}>EMBARQUE</div>
@@ -528,10 +577,15 @@ function CardShellExport({ children, logo, logoFooter, brand }) {
 }
 
 function ExportCardExport({ label, icon, data, reportDate, logo, logoFooter, brand }) {
+  const MY  = mySepAug(parseUSDate(reportDate)) || {};
+  const L   = MY.label || "";
+  const LP  = MY.prev  || "";
+  const semAuto = MY.end ? weeksLeft(parseUSDate(reportDate), MY.end) : null;
   const B = brand || BRANDS.granara;
   const acum  = parseFloat(data.acumulado2526||0);
   const exp   = parseFloat(data.expectativa||0);
-  const sem   = parseInt(data.semanas)||0;
+  const sem   = parseFloat(String(data.semanas).replace(",","."))
+                || (semAuto ? Math.round(semAuto*10)/10 : 0);
   const pend  = exp - acum;
   const semEsp= sem ? pend/sem : 0;
   const dAcum = pctE(data.acumulado2526, data.acumulado2425);
@@ -592,13 +646,13 @@ function ExportCardExport({ label, icon, data, reportDate, logo, logoFooter, bra
             {isPos(dSem)?"▲":"▼"} {Math.abs(dSem)}% vs sem. anterior
           </div>
         )}
-        <Row label="Ano Anterior 2024/25" value={fmtE(data.anoAnterior)} />
+        <Row label={`Ano Anterior ${LP}`} value={fmtE(data.anoAnterior)} />
 
         {/* divider */}
         <div style={{height:1, background:"linear-gradient(90deg,#AF965D44,#AF965D,#AF965D44)", margin:"10px 0"}} />
 
-        <Row label="Acumulado 2025/26" value={fmtE(data.acumulado2526)} bold accent />
-        <Row label="Acumulado 2024/25" value={fmtE(data.acumulado2425)} />
+        <Row label={`Acumulado ${L}`} value={fmtE(data.acumulado2526)} bold accent />
+        <Row label={`Acumulado ${LP}`} value={fmtE(data.acumulado2425)} />
         {dAcum !== null && (
           <div style={{textAlign:"right", fontSize:12, fontFamily:"monospace",
             color:arrowCol(dAcum), fontWeight:"bold", marginBottom:2}}>
@@ -619,7 +673,7 @@ function ExportCardExport({ label, icon, data, reportDate, logo, logoFooter, bra
             ["Expectativa de Embarque",   data.expectativa ? Number(data.expectativa).toLocaleString("pt-BR") : "—", false],
             ["Embarque Acumulado",         fmtE(data.acumulado2526), false],
             ["Embarque Pendente",          exp&&acum ? Math.round(pend).toLocaleString("pt-BR") : "—", true],
-            ["Semanas Restantes",          data.semanas||"—", false],
+            ["Semanas Restantes",          data.semanas || (semAuto ? String(Math.round(semAuto*10)/10) : "—"), false],
             ["Embarque Semanal Esperado",  exp&&acum&&sem ? Math.round(semEsp).toLocaleString("pt-BR") : "—", true],
           ].map(([l,v,b]) => (
             <div key={l} style={{
@@ -1042,6 +1096,13 @@ function parseSales(xmlText) {
         target.embarquePendente    = d.getAttribute("OutstandingSales")               || "";
         target.expectativa         = d.getAttribute("WASDEReportProjectionsQuantity") || "";
         target.embarqueAcum2425    = d.getAttribute("PreviousMKTYearAccumulatedExports") || "";
+
+        // Rótulos do ano-safra vêm do próprio XML (MarketingYear), não hardcoded
+        const myInfo = myFromString(d.getAttribute("MarketingYear"));
+        target.my      = myInfo ? myInfo.label : "";
+        target.myPrev  = myInfo ? myInfo.prev  : "";
+        target.myNext  = myInfo ? myInfo.next  : "";
+        target.semanasRestantes = myInfo ? weeksLeft(parseMDY(period), myInfo.end) : null;
       }
     });
   } catch(e) {
@@ -1095,12 +1156,12 @@ function SalesCardExport({ label, icon, data, salesDate, logo, logoFooter, brand
           <div style={{fontSize:9,color:B.accent,letterSpacing:"0.15em",marginBottom:8,
             borderBottom:`1px solid ${B.accent}33`,paddingBottom:4,fontWeight:"bold"}}>VENDAS</div>
           {[
-            ["Vendas da Semana 2026/27",   data.vendasSemana2627,    false],
-            ["Vendas Pendentes 2026/27",   data.vendasPendentes2627, false],
-            ["Vendas da Semana 2025/26",   data.vendasSemana,   false],
-            ["Vendas Acumuladas 2025/26",  data.vendasAcum2526, true],
-            ["Vendas Acumuladas 2024/25",  data.vendasAcum2425, false],
-          ].filter(([l,v]) => !l.includes("2026/27") || (parseFloat(String(v||"").replace(/,/g,".")) > 0)
+            [`Vendas da Semana ${data.myNext||""}`,   data.vendasSemana2627,    false, true],
+            [`Vendas Pendentes ${data.myNext||""}`,   data.vendasPendentes2627, false, true],
+            [`Vendas da Semana ${data.my||""}`,       data.vendasSemana,        false, false],
+            [`Vendas Acumuladas ${data.my||""}`,      data.vendasAcum2526,      true,  false],
+            [`Vendas Acumuladas ${data.myPrev||""}`,  data.vendasAcum2425,      false, false],
+          ].filter(([,v,,soPos]) => !soPos || (data.myNext && parseFloat(String(v||"").replace(/,/g,".")) > 0)
           ).map(([l,v,b])=>(
             <div key={l} style={{display:"flex",justifyContent:"space-between",padding:"4px 0",borderBottom:"1px solid #ffffff08"}}>
               <span style={{fontSize:14,color:b?B.cardGold:"#b8c8b8",letterSpacing:"0.05em",fontWeight:b?"bold":"normal"}}>{l}</span>
@@ -1121,15 +1182,15 @@ function SalesCardExport({ label, icon, data, salesDate, logo, logoFooter, brand
             <div style={{fontSize:9,color:B.cardGold,letterSpacing:"0.15em",fontWeight:"bold"}}>EMBARQUES</div>
             {data.expectativa && (
               <div style={{fontSize:10,color:B.cardGold,fontFamily:"monospace",fontWeight:"bold"}}>
-                EXPECTATIVA: {(parseFloat(data.expectativa)*1000).toLocaleString("pt-BR")}
+                EXPECTATIVA: {(parseFloat(data.expectativa)*1e6).toLocaleString("pt-BR")}
               </div>
             )}
           </div>
           {[
-            ["Embarques da Semana",         data.embarqueSemana,   false],
-            ["Embarques Pendentes",         data.embarquePendente, false],
-            ["Embarques Acumulados 2025/26",data.embarqueAcum2526, true],
-            ["Embarques Acumulados 2024/25",data.embarqueAcum2425, false],
+            ["Embarques da Semana",                      data.embarqueSemana,   false],
+            ["Embarques Pendentes",                      data.embarquePendente, false],
+            [`Embarques Acumulados ${data.my||""}`,      data.embarqueAcum2526, true],
+            [`Embarques Acumulados ${data.myPrev||""}`,  data.embarqueAcum2425, false],
           ].map(([l,v,b])=>(
             <div key={l} style={{display:"flex",justifyContent:"space-between",padding:"4px 0",borderBottom:"1px solid #ffffff08"}}>
               <span style={{fontSize:14,color:b?B.cardGold:"#b8c8b8",letterSpacing:"0.05em",fontWeight:b?"bold":"normal"}}>{l}</span>
