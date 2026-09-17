@@ -1071,21 +1071,44 @@ function parseSales(xmlText) {
       if (!isCorn && !isSoy) return;
 
       const period = d.getAttribute("PeriodEndingDate") || "";
-      // Use most recent (week 45 > week 44)
-      const mktWeek = parseInt(d.getAttribute("MarketingYearWeekNumber") || "0");
+      const dateObj = parseMDY(period);
+      const myInfo  = myFromString(d.getAttribute("MarketingYear"));
+      const myco    = d.getAttribute("MYCOType") || "";
       const target  = isCorn ? result.corn : result.soy;
 
-      if (!target.week || mktWeek > target.week) {
-        target.week = mktWeek;
-        if (!result.date) {
+      // Linha de fechamento da safra velha nunca deve ganhar: na virada o XML
+      // traz "MY Ending" (semana ~53, ano velho) junto com "MY Starting"/
+      // "Standard" (semana 1, 2..., ano novo) na MESMA data. O código antigo
+      // comparava só o número da semana e 53 > 2, então travava no ano velho.
+      if (myco === "MY Ending" && details.length > 1) {
+        const temSafraNova = Array.from(details).some(o =>
+          (o.getAttribute("CommodityName") || "") === name &&
+          (o.getAttribute("MYCOType") || "") !== "MY Ending"
+        );
+        if (temSafraNova) return;
+      }
+
+      // Entre as restantes, vence a data mais recente; empate de data vai
+      // para o ano-safra que termina mais tarde.
+      const better = !target._date || (dateObj && (
+        dateObj > target._date ||
+        (dateObj.getTime() === target._date.getTime() &&
+         myInfo && (!target._myEnd || myInfo.end > target._myEnd))
+      ));
+
+      if (better) {
+        target._date  = dateObj;
+        target._myEnd = myInfo ? myInfo.end : null;
+        target._src   = `${period} · ${d.getAttribute("MarketingYear")} · ${myco} · sem ${d.getAttribute("MarketingYearWeekNumber")}`;
+
         // Convert MM/DD/YYYY to DD/MM/YYYY
         const parts = period.split("/");
         result.date = parts.length === 3 ? `${parts[1]}/${parts[0]}/${parts[2]}` : period;
-      }
 
         target.vendasSemana        = d.getAttribute("NetSales")                        || "";
         target.vendasAcum2526      = d.getAttribute("TotalCommitment")                || "";
-        // Acum 24/25 = embarques acumulados + pendentes do ano anterior
+        // Acum ano anterior = embarques acumulados + pendentes do ano anterior,
+        // no MESMO ponto da safra (comparação semana-a-semana, não total final)
         const prevAcum  = parseFloat(d.getAttribute("PreviousMKTYearAccumulatedExports") || "0");
         const prevOut   = parseFloat(d.getAttribute("PreviousMKTYearOutstandingSales")   || "0");
         target.vendasAcum2425      = String(prevAcum + prevOut);
@@ -1098,16 +1121,19 @@ function parseSales(xmlText) {
         target.embarqueAcum2425    = d.getAttribute("PreviousMKTYearAccumulatedExports") || "";
 
         // Rótulos do ano-safra vêm do próprio XML (MarketingYear), não hardcoded
-        const myInfo = myFromString(d.getAttribute("MarketingYear"));
         target.my      = myInfo ? myInfo.label : "";
         target.myPrev  = myInfo ? myInfo.prev  : "";
         target.myNext  = myInfo ? myInfo.next  : "";
-        target.semanasRestantes = myInfo ? weeksLeft(parseMDY(period), myInfo.end) : null;
+        target.semanasRestantes = myInfo ? weeksLeft(dateObj, myInfo.end) : null;
       }
     });
   } catch(e) {
     console.error("parseSales error:", e);
   }
+  console.info(
+    "[parseSales v2] milho ←", result.corn._src || "nenhuma linha",
+    "| soja ←", result.soy._src || "nenhuma linha"
+  );
   return result;
 }
 
