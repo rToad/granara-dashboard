@@ -180,112 +180,135 @@ function parseAMS(text) {
   return result;
 }
 
-function parseCropProgress(text) {
-  const result = { date: "", corn: {}, soy: {} };
+// ── Crop Progress (NASS prog*.txt) ───────────────────────────────────────────
+// Estrutura de cada tabela de estágio:
+//   "Corn Mature - Selected States"
+//   ...cabeçalho...  ano passado : sem. passada : atual : média 5 anos
+//   "18 States ......:    (NA)     83     91     91"
+//
+// O parser lê a tabela pela POSIÇÃO das colunas, delimitada pelo próprio título,
+// em vez de procurar por regex "a primeira linha 18 States que tenha só números".
+// Isso cobre:
+//  • códigos do NASS no lugar de números — (NA) não disponível, (D), (Z), (X), "-".
+//    Caso real: o shutdown do governo dos EUA (out–nov/2025) deixou sem relatório
+//    as semanas equivalentes de 2025, então a coluna "ano passado" vem "(NA)".
+//    O regex antigo exigia número nessa coluna, pulava a linha correta e casava
+//    a "18 States" da próxima tabela numérica — a de CONDIÇÕES (VP P F G E).
+//  • quebras de linha CRLF: o antigo corte de seção por "\n\n" nunca casava e a
+//    "seção" de cada estágio ia até o fim do arquivo.
 
-  // Extract report date
-  const dateMatch = text.match(/Released\s+(\w+\s+\d+,\s*\d+)/i);
+const NASS_TITLE_RE = /-\s*Selected States\b/i;          // "Corn Mature - Selected States"
+const NASS_TOTAL_RE = /^\s*\d+\s+States\b/i;             // "18 States ......:"
+
+// Linhas de uma tabela: do título dela até o título da tabela seguinte
+function nassTable(lines, title) {
+  const head = new RegExp("^\\s*" + title.trim().replace(/\s+/g, "\\s+") + "\\b", "i");
+  let start = lines.findIndex(l => head.test(l) && NASS_TITLE_RE.test(l));
+  if (start === -1) start = lines.findIndex(l => head.test(l));   // layout fora do padrão
+  if (start === -1) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (NASS_TITLE_RE.test(lines[i])) { end = i; break; }
+  }
+  return lines.slice(start, end);
+}
+
+// Tokens crus de uma linha "rótulo .....: v1 v2 v3 ..." (primeira que casar)
+function nassRow(tableLines, labelRe) {
+  const line = (tableLines || []).find(l => labelRe.test(l));
+  if (!line) return null;
+  const i = line.indexOf(":");
+  if (i === -1) return null;
+  return line.slice(i + 1).trim().split(/\s+/).filter(Boolean);
+}
+
+const nassIsNA = tok => /^\(?[A-Z]{1,2}\)?$/.test(tok);   // (NA) NA (D) (Z) (X)
+
+function parseCropProgress(text) {
+  const result = { date: "", corn: {}, soy: {}, anoPassadoNA: false };
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+
+  const dateMatch = String(text || "").match(/Released\s+(\w+\s+\d+,\s*\d+)/i);
   if (dateMatch) result.date = dateMatch[1];
 
-  // Generic helper: extract 18-States row for a given table section
-  // Columns: [anoPassado, semPassada, atual, media5]
-  // The table header shows: "April 19, : April 12, : April 19, : 2021-2025"
-  //                          year-ago     prev-week   current    avg
-  function extract18States(sectionText) {
-    const m = sectionText.match(/18 States\s*\.+:\s*(\d+|-)\s+(\d+|-|NA|\(NA\))\s+(\d+|-)\s+(\d+|-)/);
-    if (!m) return null;
-    const clean = v => (v === "-" || v.includes("NA")) ? "" : v;
-    return {
-      anoPassado: clean(m[1]),
-      semPassada: clean(m[2]),
-      atual:      clean(m[3]),
-      media5:     clean(m[4]),
-    };
+  // Linha de total ("18 States") → { anoPassado, semPassada, atual, media5 }
+  function progress(title) {
+    const v = nassRow(nassTable(lines, title), NASS_TOTAL_RE);
+    if (!v) return null;
+    if (v.length !== 4) {
+      // Não chuta posição: melhor deixar vazio do que publicar coluna trocada
+      console.warn(`[parseCropProgress] ${title}: esperava 4 colunas, veio ${v.length}:`, v);
+      return null;
+    }
+    if (nassIsNA(v[0])) result.anoPassadoNA = true;
+    const cell = tok => (/^\d+$/.test(tok) ? tok : "");   // "-" e códigos → vazio
+    return { anoPassado: cell(v[0]), semPassada: cell(v[1]), atual: cell(v[2]), media5: cell(v[3]) };
   }
 
-  // Split text into named sections by crop header
-  function getSection(title) {
-    const re = new RegExp(title + "[\\s\\S]*?(?=\\n\\n[A-Z]|$)", "i");
-    const m = text.match(re);
-    return m ? m[0] : "";
+  const STAGES = {
+    corn: [
+      ["plantado",       "Corn Planted"],
+      ["emergido",       "Corn Emerged"],
+      ["embonecamento",  "Corn Silking"],
+      ["pastoso",        "Corn Dough"],
+      ["formacaoDentes", "Corn Dented"],
+      ["maduro",         "Corn Mature"],
+      ["colhido",        "Corn Harvested"],
+    ],
+    soy: [
+      ["plantado",       "Soybeans Planted"],
+      ["emergido",       "Soybeans Emerged"],
+      ["florescendo",    "Soybeans Blooming"],
+      ["vaginando",      "Soybeans Setting Pods"],
+      ["quedaFolhas",    "Soybeans Dropping Leaves"],
+      ["colhido",        "Soybeans Harvested"],
+    ],
+  };
+  for (const crop of ["corn", "soy"]) {
+    for (const [key, title] of STAGES[crop]) {
+      const row = progress(title);
+      if (row) result[crop][key] = row;
+    }
   }
 
-  // Corn stages
-  const cornPlanted    = getSection("Corn Planted");
-  const cornEmerged    = getSection("Corn Emerged");
-
-  // Summer stages (may not be present in April)
-  const cornSilking    = getSection("Corn Silking");
-  const cornDough      = getSection("Corn Dough");
-  const cornDented     = getSection("Corn Dented");
-  const cornMatured    = getSection("Corn Mature");
-  const cornHarvested  = getSection("Corn Harvested");
-  if (extract18States(cornPlanted))   result.corn.plantado        = extract18States(cornPlanted);
-  if (extract18States(cornEmerged))   result.corn.emergido        = extract18States(cornEmerged);
-  if (extract18States(cornSilking))   result.corn.embonecamento   = extract18States(cornSilking);
-  if (extract18States(cornDough))     result.corn.pastoso         = extract18States(cornDough);
-  if (extract18States(cornDented))    result.corn.formacaoDentes  = extract18States(cornDented);
-  if (extract18States(cornMatured))   result.corn.maduro          = extract18States(cornMatured);
-  if (extract18States(cornHarvested)) result.corn.colhido         = extract18States(cornHarvested);
-
-  Object.assign(result.corn, parseConditionBlock(text, "Corn Condition"));
-
-  // Soy stages
-  const soyPlanted   = getSection("Soybeans Planted");
-  const soyEmerged   = getSection("Soybeans Emerged");
-  const soyBlooming  = getSection("Soybeans Blooming");
-  const soySetting   = getSection("Soybeans Setting Pods");
-  const soyLeafDrop  = getSection("Soybeans Dropping Leaves");
-  const soyHarvested = getSection("Soybeans Harvested");
-  if (extract18States(soyPlanted))   result.soy.plantado    = extract18States(soyPlanted);
-  if (extract18States(soyEmerged))   result.soy.emergido    = extract18States(soyEmerged);
-  if (extract18States(soyBlooming))  result.soy.florescendo = extract18States(soyBlooming);
-  if (extract18States(soySetting))   result.soy.vaginando   = extract18States(soySetting);
-  if (extract18States(soyLeafDrop))  result.soy.quedaFolhas = extract18States(soyLeafDrop);
-  if (extract18States(soyHarvested)) result.soy.colhido     = extract18States(soyHarvested);
-
-  Object.assign(result.soy, parseConditionBlock(text, "Soybean Condition"));
+  const cornCond = parseConditionBlock(lines, "Corn Condition");
+  const soyCond  = parseConditionBlock(lines, "Soybean Condition");
+  if (cornCond._anoPassadoNA || soyCond._anoPassadoNA) result.anoPassadoNA = true;
+  delete cornCond._anoPassadoNA; delete soyCond._anoPassadoNA;
+  Object.assign(result.corn, cornCond);
+  Object.assign(result.soy,  soyCond);
 
   return result;
 }
 
-// Extrai condições (Bom/Regular/Ruim) de um bloco específico, ancorando a busca
-// das linhas "Previous week" e "Previous year" APÓS o título do bloco — evita
-// herdar dados de outra cultura (ex.: soja pegando o "Previous week" do milho).
-// Captura: atual, semPassada (Previous week) e anoPassado (Previous year).
-function parseConditionBlock(text, title) {
+// Condições (Bom/Regular/Ruim) lidas só dentro da tabela do título informado —
+// "18 States" (atual), "Previous week" (semPassada) e "Previous year" (anoPassado),
+// colunas VP P F G E. "-" = zero no NASS; (NA) etc. = não disponível → vazio.
+function parseConditionBlock(textOrLines, title) {
   const out = {};
-  const titleIdx = text.search(new RegExp(title, "i"));
-  if (titleIdx === -1) return out;
-  const block = text.slice(titleIdx);
+  const lines = Array.isArray(textOrLines)
+    ? textOrLines
+    : String(textOrLines || "").replace(/\r\n?/g, "\n").split("\n");
+  const table = nassTable(lines, title);
+  if (!table) return out;
 
-  const cur = block.match(/18 States\s*\.+:\s*(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)/i);
+  const val  = tok => (tok === "-" ? 0 : /^\d+$/.test(tok) ? +tok : null);
+  const five = r => (r && r.length === 5 ? r.map(val) : null);
+  const cur  = five(nassRow(table, NASS_TOTAL_RE));
   if (!cur) return out;
-  const num = v => (v === "-" ? 0 : parseInt(v) || 0);
-  const vp = num(cur[1]), p = num(cur[2]), f = num(cur[3]), g = num(cur[4]), e = num(cur[5]);
+  const pyRaw = nassRow(table, /^\s*Previous year\b/i);
+  const pw = five(nassRow(table, /^\s*Previous week\b/i));
+  const py = five(pyRaw);
+  if (pyRaw && pyRaw.some(nassIsNA)) out._anoPassadoNA = true;
 
-  const pw = block.match(/Previous week\s*\.+:\s*(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))/i);
-  const py = block.match(/Previous year\s*\.+:\s*(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))\s+(\d+|-|\(NA\))/i);
-  const safe = (m, i) => {
-    if (!m) return null;
-    const v = m[i];
-    if (v === "-") return 0;
-    if (v.includes("NA")) return null;
-    return parseInt(v) || 0;
+  const sum = (r, ...idx) => {
+    if (!r) return "";
+    const vs = idx.map(i => r[i]);
+    return vs.some(v => v === null) ? "" : String(vs.reduce((a, b) => a + b, 0));
   };
-  const sum = (m, a, b) => {
-    const va = safe(m, a), vb = safe(m, b);
-    if (va === null || vb === null) return "";
-    return String(va + vb);
-  };
-  const one = (m, i) => {
-    const v = safe(m, i);
-    return v === null ? "" : String(v);
-  };
-
-  out.bom     = { atual: String(g + e), semPassada: sum(pw, 4, 5), anoPassado: sum(py, 4, 5) };
-  out.regular = { atual: String(f),     semPassada: one(pw, 3),    anoPassado: one(py, 3)    };
-  out.ruim    = { atual: String(vp + p), semPassada: sum(pw, 1, 2), anoPassado: sum(py, 1, 2) };
+  out.bom     = { atual: sum(cur, 3, 4), semPassada: sum(pw, 3, 4), anoPassado: sum(py, 3, 4) };
+  out.regular = { atual: sum(cur, 2),    semPassada: sum(pw, 2),    anoPassado: sum(py, 2)    };
+  out.ruim    = { atual: sum(cur, 0, 1), semPassada: sum(pw, 0, 1), anoPassado: sum(py, 0, 1) };
   return out;
 }
 
@@ -2376,7 +2399,8 @@ export default function App() {
       const data = parseCropProgress(text);
       setCD2({corn:data.corn, soy:data.soy});
       if(data.date) setCD(data.date);
-      setSt(p=>({...p,crop:`✓ Atualizado · ${data.date}`}));
+      const avisoNA = data.anoPassadoNA ? " · ano passado não divulgado pelo USDA (NA)" : "";
+      setSt(p=>({...p,crop:`✓ Atualizado · ${data.date}${avisoNA}`}));
     } catch(e) {
       setSt(p=>({...p,crop:`✗ ${e.message}`}));
     } finally {
